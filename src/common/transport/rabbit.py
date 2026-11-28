@@ -17,6 +17,8 @@ from src.common.transport.base import (
     DEFAULT_EXCHANGE,
     MESSAGE_DELIVERY_MODE,
     QUEUE_DURABLE,
+    RECONNECT_DELAY_INITIAL,
+    RECONNECT_DELAY_MAX,
     MessageHandler,
     routing_key,
 )
@@ -35,6 +37,7 @@ class RabbitTransport:
         self._consumers: list[pika.BlockingConnection] = []
         self._consumer_lock = threading.Lock()
         self._closed = False
+        self._stop_event = threading.Event()
 
     # -- publisher -------------------------------------------------------
 
@@ -76,12 +79,22 @@ class RabbitTransport:
 
     # -- consumer --------------------------------------------------------
 
-    def _consumer_loop(self, queue: str, handler: MessageHandler) -> None:
-        connection = pika.BlockingConnection(pika.URLParameters(self._url))
+    def _discard_consumer(self, connection: pika.BlockingConnection) -> None:
         with self._consumer_lock:
-            self._consumers.append(connection)
-        channel = connection.channel()
-        channel.queue_declare(queue=queue, durable=QUEUE_DURABLE)
+            if connection in self._consumers:
+                self._consumers.remove(connection)
+        try:
+            connection.close()
+        except Exception:  # noqa: BLE001 - the connection may already be gone
+            logger.debug("consumer connection close failed", exc_info=True)
+
+    def _consumer_loop(self, queue: str, handler: MessageHandler) -> None:
+        """Consume ``queue``, reconnecting with backoff on connection loss.
+
+        Reconnecting is the consumer's job: a broker that is not ready yet
+        (the startup race) or a dropped connection must not leave the thread
+        dead while the process keeps running.
+        """
 
         def on_message(
             ch: BlockingChannel,
@@ -97,15 +110,39 @@ class RabbitTransport:
             else:
                 ch.basic_ack(delivery_tag=method.delivery_tag)
 
-        channel.basic_consume(queue=queue, on_message_callback=on_message)
-        try:
-            channel.start_consuming()
-        except Exception:  # noqa: BLE001 - shutdown must not hide the real cause
-            logger.exception("consumer for queue %r stopped", queue)
-        finally:
-            with self._consumer_lock:
-                if connection in self._consumers:
-                    self._consumers.remove(connection)
+        delay = RECONNECT_DELAY_INITIAL
+        while not self._closed:
+            connection: pika.BlockingConnection | None = None
+            try:
+                connection = pika.BlockingConnection(pika.URLParameters(self._url))
+                with self._consumer_lock:
+                    self._consumers.append(connection)
+                channel = connection.channel()
+                channel.queue_declare(queue=queue, durable=QUEUE_DURABLE)
+                channel.basic_consume(queue=queue, on_message_callback=on_message)
+                delay = RECONNECT_DELAY_INITIAL
+                channel.start_consuming()
+            except (
+                pika.exceptions.AMQPConnectionError,
+                pika.exceptions.ConnectionWrongStateError,
+                OSError,  # socket.gaierror when the broker hostname does not resolve
+            ):
+                if self._closed:
+                    break
+                logger.warning(
+                    "consumer for %r lost the broker, retrying in %.1fs",
+                    queue,
+                    delay,
+                    exc_info=True,
+                )
+            finally:
+                if connection is not None:
+                    self._discard_consumer(connection)
+            if self._closed:
+                break
+            if self._stop_event.wait(delay):
+                break
+            delay = min(delay * 2, RECONNECT_DELAY_MAX)
 
     def consume(self, queue: str, handler: MessageHandler) -> None:
         if self._closed:
@@ -122,6 +159,7 @@ class RabbitTransport:
 
     def close(self) -> None:
         self._closed = True
+        self._stop_event.set()
         with self._consumer_lock:
             consumers = list(self._consumers)
         for connection in consumers:

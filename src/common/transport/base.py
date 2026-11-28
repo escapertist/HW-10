@@ -18,6 +18,12 @@ QUEUE_DURABLE = True
 MESSAGE_DELIVERY_MODE = 2
 """pika ``delivery_mode``: messages are marked persistent."""
 
+RECONNECT_DELAY_INITIAL = 1.0
+"""First pause before a consumer retries its broker connection, in seconds."""
+
+RECONNECT_DELAY_MAX = 30.0
+"""Upper bound for the consumer reconnect backoff, in seconds."""
+
 DEFAULT_EXCHANGE = ""
 """Publish through the default exchange, so the routing key selects the queue."""
 

@@ -38,6 +38,13 @@ def test_broker_has_a_healthcheck(compose: dict[str, Any]) -> None:
     assert "rabbitmq-diagnostics" in healthcheck["test"]
 
 
+def test_broker_healthcheck_verifies_the_amqp_port(compose: dict[str, Any]) -> None:
+    healthcheck = compose["services"]["rabbitmq"]["healthcheck"]
+
+    assert "check_port_connectivity" in healthcheck["test"]
+    assert "ping" not in healthcheck["test"], "node liveness does not prove the AMQP port is open"
+
+
 def test_services_start_only_after_the_broker_is_healthy(compose: dict[str, Any]) -> None:
     for name in ("api", "worker"):
         dependency = compose["services"][name]["depends_on"]["rabbitmq"]
