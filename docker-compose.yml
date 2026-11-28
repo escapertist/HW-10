@@ -1,0 +1,43 @@
+name: async-job-queue
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    hostname: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      # guest/guest exists only for connections from localhost, so containers
+      # need their own user. It replaces the default guest account.
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  api:
+    build: .
+    command: ["python", "-m", "src.api"]
+    environment:
+      TRANSPORT: rabbitmq
+      AMQP_URL: amqp://app:app@rabbitmq:5672/%2F
+    ports:
+      - "8000:8000"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["python", "-m", "src.worker"]
+    environment:
+      TRANSPORT: rabbitmq
+      AMQP_URL: amqp://app:app@rabbitmq:5672/%2F
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped

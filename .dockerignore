@@ -1,0 +1,11 @@
+# Everything the image does not need.
+.venv
+.uv-cache
+.uv-python
+.git
+.github
+openspec
+tests
+body.json
+__pycache__
+*.pyc
